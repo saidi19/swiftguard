@@ -1,0 +1,58 @@
+name: Check packed consumer
+on:
+  push:
+    branches: [test/packtrellis-beta-1]
+permissions:
+  contents: read
+jobs:
+  consumer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Pack SwiftGuard and two offline consumers
+        run: |
+          mkdir -p artifacts ok bad
+          echo '{"name":"consumer","version":"1.0.0","dependencies":{"guard":"npm:@saidi19/swiftguard@^0.6.0"}}' > ok/package.json
+          echo '{"name":"broken","version":"1.0.0","dependencies":{"@saidi19/swiftguard":"workspace:*"}}' > bad/package.json
+          npm pack . ./ok ./bad --ignore-scripts --pack-destination artifacts
+      - name: Check the dependency order using the public beta
+        id: plan
+        uses: saidi19/packtrellis@v0.1.0-beta.1
+        with:
+          files: |
+            artifacts/consumer-1.0.0.tgz
+            artifacts/saidi19-swiftguard-0.6.0.tgz
+      - name: Resolve the public alias through npm
+        id: online
+        uses: saidi19/packtrellis@v0.1.0-beta.1
+        with:
+          files: artifacts/consumer-1.0.0.tgz
+          allow: '@saidi19/swiftguard'
+          retries: '2'
+          delay: '3'
+      - name: Expect a workspace leak to fail
+        id: bad
+        continue-on-error: true
+        uses: saidi19/packtrellis@v0.1.0-beta.1
+        with:
+          files: artifacts/broken-1.0.0.tgz
+      - name: Assert all three outcomes
+        env:
+          PLAN: ${{ steps.plan.outputs.status }}
+          ORDER: ${{ steps.plan.outputs.order }}
+          ONLINE: ${{ steps.online.outputs.status }}
+          BLOCKED: ${{ steps.bad.outputs.status }}
+          OUTCOME: ${{ steps.bad.outcome }}
+        run: |
+          test "$PLAN" = ready
+          test "$ORDER" = '["@saidi19/swiftguard","consumer"]'
+          test "$ONLINE" = ready
+          test "$BLOCKED" = blocked
+          test "$OUTCOME" = failure
